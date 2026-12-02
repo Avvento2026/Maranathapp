@@ -314,7 +314,7 @@ function pattoView(){
   };
 }
 const mail=n=>n.trim().toLowerCase()+'@diario-avvento.app'; // NON cambiare: è il dominio interno con cui sono stati creati gli account esistenti
-const CAPI_MAX=15, NOCAPO='Mi dispiace, non sei un capo!';
+const CAPI_MAX=9, NOCAPO='Mi dispiace, non sei un capo!';
 const capiFull=async()=>{const {data}=await sb.rpc('capi_count');return data>=CAPI_MAX;};
 const OPTS='<option value="">Scegli la branca</option><option value="lupetti">Lupetti/e</option><option value="esploratori">Esploratori/Guide</option><option value="rover">Rover/Scolte</option><option value="capi">Capi</option>';
 function scene(inner){
@@ -387,7 +387,7 @@ async function mainView(){
   app.innerHTML=`<div class="row top"><b class="brand">Maranathapp</b>
   ${me.is_admin?'<button class="sec" id="adm">Admin</button>':''}${pushOk()&&permNotif()!=='denied'&&!pushRegistrato()?'<button class="sec" id="bell" title="Attiva le notifiche" aria-label="Attiva le notifiche">🔔</button>':''}<button class="sec" id="out">Esci</button></div><div id="cd"></div><div id="files"></div><div id="body"></div>`;
   if($('#bell')) $('#bell').onclick=attivaNotifiche;
-  $('#out').onclick=()=>sb.auth.signOut().then(()=>location.reload());
+  $('#out').onclick=()=>{ try{localStorage.removeItem('ucache');}catch(e){} return sb.auth.signOut().then(()=>location.reload()); };
   loadMyFiles(); countdown();
   if(me.is_admin) $('#adm').onclick=()=>{if(adminOpen) return mainView(); adminOpen=true; $('#adm').textContent='← Post'; document.body.classList.remove('calmode'); window.onresize=null; clearInterval(lcTimer); adminView();};
   if(today>END){ $('#body').innerHTML='<div class="card">Le sfide sono concluse: grazie per aver partecipato! 🎄</div>'; return; }
@@ -505,7 +505,8 @@ function drawCloud(texts){
   if(box.dataset.h===html) return; box.dataset.h=html; box.innerHTML=html;
 }
 
-const MAXF=10, MAXC=4, MAXMB=50;
+const MAXF=10, MAXC=4, MAXMB=25, MAXVIDEOMB=20; // MAXMB = foto/audio (le foto vengono ridotte prima dell'invio), MAXVIDEOMB = video
+const IMG_MAX_PX=1280, IMG_QUALITY=0.72; // le foto vengono ridimensionate e compresse prima di caricarle: meno spazio e meno traffico
 const kindOf=f=>/^video/.test(f.type)||/\.(mp4|mov|webm|m4v)$/i.test(f.name)?'video':/^audio/.test(f.type)||/\.(mp3|m4a|wav|ogg|oga|aac|opus|amr)$/i.test(f.name)?'audio':'image';
 const ICON={image:'🖼️',video:'🎬',audio:'🎵'};
 const extOf=n=>((n.split('.').pop()||'bin').toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,5))||'bin';
@@ -520,22 +521,47 @@ function pickFiles(files,max,box,msg){
   inp.onchange=()=>{
     for(const f of inp.files){
       if(files.length>=max){ if(msg) msg.textContent='Puoi allegare al massimo '+max+' file.'; break; }
-      if(f.size>MAXMB*1048576){ if(msg) msg.textContent=shortN(f.name)+' supera '+MAXMB+' MB.'; continue; }
+      const lim=kindOf(f)==='video'?MAXVIDEOMB:MAXMB;
+      if(f.size>lim*1048576){ if(msg) msg.textContent=shortN(f.name)+' supera '+lim+' MB.'; continue; }
       files.push(f);
     }
     chips(box,files); inp.remove();
   };
   inp.click();
 }
+async function preparaFile(f){ // riduce le foto (max 1280 px, JPEG): pesano 10-20 volte meno
+  if(kindOf(f)!=='image'||/gif|svg/i.test(f.type)||f.size<200*1024) return f;
+  try{
+    let bmp; try{ bmp=await createImageBitmap(f,{imageOrientation:'from-image'}); }catch(e){ bmp=await createImageBitmap(f); }
+    const sc=Math.min(1,IMG_MAX_PX/Math.max(bmp.width,bmp.height)), w=Math.round(bmp.width*sc), h=Math.round(bmp.height*sc);
+    const cv=document.createElement('canvas'); cv.width=w; cv.height=h;
+    const cx=cv.getContext('2d'); cx.fillStyle='#fff'; cx.fillRect(0,0,w,h); cx.drawImage(bmp,0,0,w,h); if(bmp.close) bmp.close();
+    const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',IMG_QUALITY));
+    if(!blob||blob.size>=f.size) return f;
+    return new File([blob],f.name.replace(/\.[^.]+$/,'')+'.jpg',{type:'image/jpeg'});
+  }catch(e){ return f; }
+}
 async function uploadFiles(files,prefix){
   const out=[];
   for(let i=0;i<files.length;i++){
-    const f=files[i], path=`${me.id}/${prefix}-${Date.now()}-${i}.${extOf(f.name)}`;
-    const u=await sb.storage.from('media').upload(path,f);
-    if(u.error){ if(out.length) await sb.storage.from('media').remove(out.map(x=>x.path)); throw new Error('Errore upload di '+f.name+': '+u.error.message); }
-    out.push({path,type:kindOf(f),name:f.name});
+    const f0=files[i], f=await preparaFile(f0), path=`${me.id}/${prefix}-${Date.now()}-${i}.${extOf(f.name)}`;
+    const u=await sb.storage.from('media').upload(path,f,{cacheControl:'31536000',contentType:f.type||undefined});
+    if(u.error){ if(out.length) await sb.storage.from('media').remove(out.map(x=>x.path)); throw new Error('Errore upload di '+f0.name+': '+u.error.message); }
+    out.push({path,type:kindOf(f0),name:f0.name});
   }
   return out;
+}
+// Indirizzi firmati dei file: valgono 24 ore e vengono riutilizzati, così il browser non riscarica le stesse foto a ogni aggiornamento del feed
+const _UC=(()=>{try{return JSON.parse(localStorage.getItem('ucache')||'{}');}catch(e){return {};}})();
+async function firmaUrls(paths){
+  const now=Date.now(), urls={}, mancanti=[];
+  [...new Set(paths)].forEach(p=>{const c=_UC[p]; if(c&&c.e>now+600000) urls[p]=c.u; else mancanti.push(p);});
+  if(mancanti.length){
+    const r=await sb.storage.from('media').createSignedUrls(mancanti,86400);
+    (r.data||[]).forEach(x=>{ if(x.signedUrl){ urls[x.path]=x.signedUrl; _UC[x.path]={u:x.signedUrl,e:now+86400000}; } });
+    try{ for(const k in _UC) if(_UC[k].e<=now) delete _UC[k]; localStorage.setItem('ucache',JSON.stringify(_UC)); }catch(e){}
+  }
+  return urls;
 }
 
 function challengeModal(edit){
@@ -549,7 +575,7 @@ function challengeModal(edit){
   <textarea id="tx" rows="${challenge.mentimer?2:4}" placeholder="${challenge.mentimer?'Scrivi la tua parola...':'Racconta la tua attività...'}">${esc(edit?.text_content||'')}</textarea>
   <div id="ex" class="chips"></div>
   <button type="button" class="sec" id="af" style="width:100%">📎 Aggiungi foto, video o audio</button>
-  <div id="nf" class="chips"></div><p class="mut" id="am" style="margin:4px 0 0">Puoi allegare più file (max ${MAXF}, ${MAXMB} MB ciascuno).</p></div>
+  <div id="nf" class="chips"></div><p class="mut" id="am" style="margin:4px 0 0">Puoi allegare più file (max ${MAXF}; video fino a ${MAXVIDEOMB} MB).</p></div>
   <div class="dots" id="st" style="text-align:center;margin:12px 0 4px"></div>
   <div class="row"><button class="sec" id="cl">Chiudi</button><button class="sec" id="bk">←</button><button id="nx">Avanti →</button><button id="sd">${edit?'Salva':'Pubblica'}</button></div><p id="msg" class="mut"></p>
   </div></div></div>`;
@@ -592,8 +618,7 @@ async function loadFeed(day,sel='#body'){
   const {data:posts,error}=await sb.from('posts').select(SEL).eq('day',day).order('created_at',{ascending:false});
   if(error) return box.innerHTML=`<div class="card">${esc(error.message)}</div>`;
   const paths=[]; posts.forEach(p=>{(p.post_media||[]).forEach(m=>paths.push(m.path));p.comments.forEach(c=>(c.comment_media||[]).forEach(m=>paths.push(m.path)));});
-  const urls={};
-  if(paths.length){const r=await sb.storage.from('media').createSignedUrls(paths,3600);(r.data||[]).forEach(x=>urls[x.path]=x.signedUrl);}
+  const urls=paths.length?await firmaUrls(paths):{};
   const pending={};
   const fl=(await sb.from('challenges').select('anonima,mentimer').eq('day',day).maybeSingle()).data||{}, anon=!!fl.anonima;
   box.innerHTML=(fl.mentimer?'<div class="card wc" id="wc"></div>':'')+(posts.length?'':'<div class="card">Ancora nessun post.</div>')+posts.map(p=>{
@@ -776,7 +801,7 @@ async function moderaView(users){
     const hit=(u,b)=>(!uid||u===uid)&&(!br||b===br);
     const posts=data.filter(p=>hit(p.user_id,p.profiles?.branca)||p.comments.some(c=>hit(c.user_id,c.profiles?.branca)));
     const paths=[]; posts.forEach(p=>{(p.post_media||[]).forEach(m=>paths.push(m.path));p.comments.forEach(c=>(c.comment_media||[]).forEach(m=>paths.push(m.path)));});
-    const urls={}; if(paths.length){const r=await sb.storage.from('media').createSignedUrls(paths,3600);(r.data||[]).forEach(x=>urls[x.path]=x.signedUrl);}
+    const urls=paths.length?await firmaUrls(paths):{};
     box.innerHTML=(posts.length?`<p class="mut">${posts.length} post trovati</p>`:'<div class="card">Nessun post trovato.</div>')+posts.map(p=>`<div class="card"><b>${esc(p.profiles?.nickname)}</b> <span class="mut">${esc(p.profiles?.branca)}</span>
       <p>${esc(p.text_content)||'<span class="mut">(solo allegati)</span>'}</p>${(p.post_media||[]).map(m=>mediaHtml(m,urls)).join('')}
       <button class="sec" data-dp="${p.id}" style="width:auto;margin:6px 0">🗑️ Elimina post</button>
