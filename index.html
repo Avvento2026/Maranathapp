@@ -38,6 +38,10 @@ img,video{max-width:100%;border-radius:10px;margin-top:8px}
 .ring{height:24px;width:250px;margin:-5px auto 8px;border-radius:50%;background:radial-gradient(circle at 20% 50%,#c62828 3px,transparent 4px),radial-gradient(circle at 55% 40%,#c62828 3px,transparent 4px),radial-gradient(circle at 85% 55%,#c62828 3px,transparent 4px),linear-gradient(#3f8f5f,#1d5a37)}
 .handle{font-family:'Cormorant Garamond',Georgia,serif;letter-spacing:.15em;opacity:.85;margin:6px 0 0}
 .long{white-space:pre-wrap;max-height:42vh;overflow:auto}
+.long a,.pg p a{color:#1a5fb4;text-decoration:underline;word-break:break-all}
+.vid{position:relative;padding-top:56.25%;margin-top:10px;border-radius:12px;overflow:hidden;background:#000}
+.vid iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.vidlink{display:block;margin-top:10px;text-align:center;font-weight:700}
 .top{color:#f6ead6}.top .mut{color:#e8d5b8}.top button.sec{background:#f6ead6;color:#2b2b2b;border:1px solid #bfb3a0}
 :root{color-scheme:light}
 input,select,textarea{color:#2b2b2b;-webkit-text-fill-color:#2b2b2b;caret-color:#2b2b2b;background:#fff}
@@ -564,14 +568,25 @@ async function firmaUrls(paths){
   return urls;
 }
 
+// Testi con link cliccabili e video del commento (YouTube, Vimeo o file .mp4)
+const linkify=t=>esc(t).replace(/https?:\/\/[^\s<]+/g,u=>{const m=u.match(/[.,;:!?)]+$/), fine=m?m[0]:''; const url=fine?u.slice(0,-fine.length):u; return `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${fine}`;});
+function videoHtml(url){
+  url=String(url||'').trim(); if(!/^https?:\/\//i.test(url)) return '';
+  const yt=url.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/))([\w-]{11})/i);
+  if(yt) return `<div class="vid"><iframe src="https://www.youtube-nocookie.com/embed/${yt[1]}" title="Video" allow="accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen loading="lazy"></iframe></div>`;
+  const vm=url.match(/vimeo\.com\/(?:video\/)?(\d+)/i);
+  if(vm) return `<div class="vid"><iframe src="https://player.vimeo.com/video/${vm[1]}" title="Video" allow="fullscreen; picture-in-picture" allowfullscreen loading="lazy"></iframe></div>`;
+  if(/\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(url)) return `<video src="${esc(url)}" controls playsinline preload="metadata"></video>`;
+  return `<a class="vidlink" href="${esc(url)}" target="_blank" rel="noopener noreferrer">▶️ Guarda il video</a>`;
+}
 function challengeModal(edit){
   let step=edit?2:0; const m=document.createElement('div'); m.className='modal';
   const ban=(challenge.anonima?'<div class="note an">🎭 <b>Oggi le risposte sono anonime:</b> nessuno vedrà chi ha scritto cosa.</div>':'')+(challenge.mentimer?`<div class="note mt">☁️ <b>Oggi si gioca a Word cloud!</b> Rispondi con ${WORDCLOUD_MAX_PAROLE>1?'da 1 a '+WORDCLOUD_MAX_PAROLE+' parole':'una parola'}: le parole di tutti formeranno una nuvola.</div>`:'');
   const files=[], keep=[...(edit?.post_media||[])], removed=[];
   m.innerHTML=`<div class="dbox"><div class="dfront"><small>${(edit?edit.day:today)<'2026-12'?'nov':'dic'}</small><span>${+(edit?edit.day:today).slice(8)}</span><i class="knob"></i></div><div class="dbody"><div class="paper">
-  <div class="pg"><h3>📖 Estratto del Vangelo</h3><p class="long">${esc(challenge.gospel||'Il vangelo di oggi arriverà presto.')}</p></div>
-  <div class="pg"><h3>💭 Commento</h3><p class="long">${esc(challenge.commentary||'Il commento di oggi arriverà presto.')}</p></div>
-  <div class="pg"><h3>🎁 ${esc(challenge.title)}</h3>${ban}<p style="text-align:center">${esc(challenge.description)}</p>
+  <div class="pg"><h3>📖 Estratto del Vangelo</h3><p class="long">${linkify(challenge.gospel||'Il vangelo di oggi arriverà presto.')}</p></div>
+  <div class="pg"><h3>💭 Commento</h3><p class="long">${linkify(challenge.commentary||'Il commento di oggi arriverà presto.')}</p>${videoHtml(challenge.video_url)}</div>
+  <div class="pg"><h3>🎁 ${esc(challenge.title)}</h3>${ban}<p style="text-align:center">${linkify(challenge.description)}</p>
   <textarea id="tx" rows="${challenge.mentimer?2:4}" placeholder="${challenge.mentimer?'Scrivi la tua parola...':'Racconta la tua attività...'}">${esc(edit?.text_content||'')}</textarea>
   <div id="ex" class="chips"></div>
   <button type="button" class="sec" id="af" style="width:100%">📎 Aggiungi foto, video o audio</button>
@@ -773,16 +788,17 @@ async function giornataView(){
   <label class="mut">Giorno</label><input type="date" id="gd" value="${today}"><div id="gb"></div></div>`;
   const load=async()=>{
     const day=$('#gd').value, box=$('#gb'); if(!day) return;
-    const {data,error}=await sb.from('challenges').select('day,title,anonima,mentimer').eq('day',day).maybeSingle();
-    if(error) return box.innerHTML=`<p>${esc(error.message)}<br><span class="mut">Hai eseguito aggiornamento8.sql su Supabase?</span></p>`;
+    const {data,error}=await sb.from('challenges').select('day,title,anonima,mentimer,video_url').eq('day',day).maybeSingle();
+    if(error) return box.innerHTML=`<p>${esc(error.message)}<br><span class="mut">Hai eseguito aggiornamento8.sql e aggiornamento13.sql su Supabase?</span></p>`;
     if(!data) return box.innerHTML='<p class="mut">Per questo giorno non c\'è ancora una sfida.</p>';
     box.innerHTML=`<p><b>🎁 ${esc(data.title)}</b></p>
     <label class="ck2"><input type="checkbox" id="ga" ${data.anonima?'checked':''}><span>🎭 Risposte anonime (gli utenti vedono un avviso quando si apre la sfida)</span></label>
     <label class="ck2"><input type="checkbox" id="gm" ${data.mentimer?'checked':''}><span>☁️ Modalità Word cloud (le parole diventano una nuvola)</span></label>
+    <label class="mut">Video nel commento (link YouTube, Vimeo o file .mp4 - facoltativo)</label><input id="gv" placeholder="https://youtu.be/..." value="${esc(data.video_url||'')}">
     <button id="gs">Salva</button><p id="gmsg" class="mut"></p>`;
     $('#gs').onclick=async()=>{
-      const r=await sb.from('challenges').update({anonima:$('#ga').checked,mentimer:$('#gm').checked}).eq('day',day).select('day');
-      $('#gmsg').textContent=(r.error||!r.data?.length)?'Salvataggio non riuscito: controlla di aver eseguito aggiornamento8.sql.':'Salvato ✅';
+      const r=await sb.from('challenges').update({anonima:$('#ga').checked,mentimer:$('#gm').checked,video_url:$('#gv').value.trim()||null}).eq('day',day).select('day');
+      $('#gmsg').textContent=(r.error||!r.data?.length)?'Salvataggio non riuscito: controlla di aver eseguito aggiornamento8.sql e aggiornamento13.sql.':'Salvato ✅';
     };
   };
   $('#gd').onchange=load; load();
